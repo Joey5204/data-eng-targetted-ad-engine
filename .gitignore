@@ -1,0 +1,7 @@
+.idea
+pycache/
+*.pyc
+*.pyo
+*.csv
+.venv/
+/dataset
