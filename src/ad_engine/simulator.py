@@ -2,59 +2,87 @@ import time
 import json
 import pandas as pd
 import os
+import logging
 from kafka import KafkaProducer
 
-KAFKA_TOPIC = 'click_stream'
-KAFKA_SERVER = 'localhost:9092'
-CSV_FILENAME = '2019-Oct.csv'
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-current_dir = os.path.dirname(os.path.abspath(__file__))
-project_root = os.path.dirname(os.path.dirname(current_dir))
-csv_file_path = os.path.join(project_root, 'dataset', CSV_FILENAME)
+# Defaults for standalone execution
+DEFAULT_TOPIC = 'click_stream'
+DEFAULT_SERVER = 'localhost:9092'
+DEFAULT_CSV_NAME = '2019-Oct.csv'
 
-CHUNK_SIZE = 1000
-
-def get_producer():
+def get_producer(server):
+    """Creates a Kafka Producer instance."""
     return KafkaProducer(
-        bootstrap_servers=[KAFKA_SERVER],
+        bootstrap_servers=[server],
         value_serializer=lambda x: json.dumps(x).encode('utf-8')
     )
 
-def simulate_stream():
-    print(f"Looking for dataset at: {csv_file_path}")
+def simulate_stream(topic, server, csv_path, delay_s, stop_event=None):
+    """
+    Reads CSV and streams events to Kafka with a specified delay.
+    Arguments:
+        topic (str): Kafka topic
+        server (str): Kafka bootstrap server
+        csv_path (str): Full path to the CSV file
+        delay_s (float): Delay in seconds between messages
+        stop_event (threading.Event): Optional event to signal stopping
+    """
+    logger.info(f"Looking for dataset at: {csv_path}")
 
-    if not os.path.exists(csv_file_path):
-        print("File not found.")
+    if not os.path.exists(csv_path):
+        logger.error(f"File not found: {csv_path}")
         return
 
-    producer = get_producer()
-    print(f"Starting stream to topic: {KAFKA_TOPIC}...")
+    producer = get_producer(server)
+    logger.info(f"Starting Standard stream to topic: {topic} on {server}...")
 
     try:
-        for chunk in pd.read_csv(csv_file_path, chunksize=CHUNK_SIZE):
+        chunk_size = 1000
+        for chunk in pd.read_csv(csv_path, chunksize=chunk_size):
+            # Check for stop signal before processing chunk
+            if stop_event and stop_event.is_set():
+                break
 
             # Convert DataFrame chunk to list of dictionaries
             events = chunk.to_dict(orient='records')
 
             for event in events:
+                # Check for stop signal inside the loop for responsiveness
+                if stop_event and stop_event.is_set():
+                    break
+
                 # Filter out NaN values
                 clean_event = {k: v for k, v in event.items() if pd.notna(v)}
 
                 # Send to Kafka
-                producer.send(KAFKA_TOPIC, value=clean_event)
-                print(f"Sent: {clean_event.get('event_type')} | Prod ID: {clean_event.get('product_id')}")
+                producer.send(topic, value=clean_event)
+                
+                # Optional: Print only if running standalone or debugging
+                # logger.debug(f"Sent: {clean_event.get('event_type')}")
 
                 # Simulate delay
-                time.sleep(0.01)
+                if delay_s > 0:
+                    time.sleep(delay_s)
 
             producer.flush() # Force send the batch
 
     except KeyboardInterrupt:
-        print("\nStream stopped by user.")
+        logger.info("\nStream stopped by user.")
     except Exception as e:
-        print(f"Error: {e}")
+        logger.error(f"Error in Standard Simulator: {e}")
     finally:
         producer.close()
+        logger.info("Standard Simulator: Producer closed.")
 
 if __name__ == '__main__':
-    simulate_stream()
+    # Standalone execution setup (Preserving original behavior)
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    project_root = os.path.dirname(os.path.dirname(current_dir))
+    csv_file_path = os.path.join(project_root, 'dataset', DEFAULT_CSV_NAME)
+    
+    # Run with default settings
+    simulate_stream(DEFAULT_TOPIC, DEFAULT_SERVER, csv_file_path, 0.01)

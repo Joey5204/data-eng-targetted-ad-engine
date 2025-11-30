@@ -1,36 +1,32 @@
 import multiprocessing
 import os
 import time
-
 import orjson
 import polars as pl
+import logging
 from confluent_kafka import Producer
 
-KAFKA_TOPIC = 'click_stream'
-KAFKA_SERVER = 'localhost:9092'
-CSV_FILENAME = '2019-Oct.csv'
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-current_dir = os.path.dirname(os.path.abspath(__file__))
-project_root = os.path.dirname(os.path.dirname(current_dir))
-csv_file_path = os.path.join(project_root, 'dataset', CSV_FILENAME)
-
-# Global producer instance for the current worker process
+# Global producer instance for the worker processes
+# This must remain at the module level to be accessible by worker processes
 producer = None
 
 # --- Kafka Configuration and Worker Setup ---
 
-def get_producer_config():
+def get_producer_config(server):
     """ Centralized configuration. """
     return {
-        'bootstrap.servers': KAFKA_SERVER,
-        'compression.type': 'lz4'
+        'bootstrap.servers': server,
+        'compression.type': 'gzip'
     }
 
 def delivery_report(err, msg):
     """ Called for each message delivery. """
     if err is not None:
-        # Note: This callback overhead is paid for every message, but important for error tracking.
-        print(f'Message delivery failed: {err}')
+        logger.error(f'Message delivery failed: {err}')
 
 def init_worker(config):
     """ Initializer for the Pool: Creates a new Producer in each worker process. """
@@ -39,12 +35,13 @@ def init_worker(config):
 
 # --- Worker Function (Executed in Parallel) ---
 
-def process_records(records):
+def process_records(args):
     """
-    Worker function executed in parallel:
-    1. Uses the pre-initialized global producer.
-    2. Serializes and sends records as fast as possible.
+    Worker function executed in parallel.
+    Args:
+        args: tuple containing (topic, records_list)
     """
+    topic, records = args
     global producer
 
     if producer is None:
@@ -54,37 +51,51 @@ def process_records(records):
     _produce = producer.produce
     
     for record in records:
+        # Retry logic for full queue
         while True:
             try:
-                _produce(KAFKA_TOPIC, value=orjson.dumps(record), on_delivery=delivery_report)
+                # orjson dumps returns bytes, which is what we want for Kafka
+                val = orjson.dumps(record)
+                _produce(topic, value=val, on_delivery=delivery_report)
                 break
             except BufferError:
-                # Queue is full, wait for some messages to be sent
                 producer.poll(0.1)
         
         count += 1
-        if count % 10000 == 0:
+        # Poll occasionally to handle delivery callbacks
+        if count % 1000 == 0:
             producer.poll(0)
 
-    producer.flush()  # Ensure all records in this batch are sent
+    producer.flush() 
     return count
 
-# --- Main Simulation Loop ---
+# --- Main Callable Function ---
 
-def simulate_stream():
-    print(f"Looking for dataset at: {csv_file_path}")
-
-    if not os.path.exists(csv_file_path):
-        print("File not found.")
+def run_parallel_stream(csv_path, topic, server, progress_callback=None, stop_event=None):
+    """
+    Main entry point to run the high-throughput stream.
+    
+    Args:
+        csv_path (str): Path to the source CSV.
+        topic (str): Kafka topic name.
+        server (str): Kafka bootstrap server.
+        progress_callback (func): Optional function to call with status strings.
+        stop_event (threading.Event): Optional event to signal stopping.
+    """
+    if not os.path.exists(csv_path):
+        if progress_callback: progress_callback(f"Error: File not found at {csv_path}")
         return
 
-    print(f"Reading CSV with Polars...")
-
-    batched_reader = pl.read_csv_batched(csv_file_path)
+    if progress_callback: progress_callback("Initializing Polars reader...")
     
+    # Use Polars for fast reading
+    batched_reader = pl.read_csv_batched(csv_path)
+    
+    # Determine worker count
     num_workers = max(1, multiprocessing.cpu_count() - 1)
-    producer_config = get_producer_config()
-    print(f"Starting parallel stream with {num_workers} workers to topic: {KAFKA_TOPIC}...")
+    producer_config = get_producer_config(server)
+    
+    if progress_callback: progress_callback(f"Starting {num_workers} worker processes...")
 
     start_time = time.time()
     total_sent = 0
@@ -93,63 +104,61 @@ def simulate_stream():
 
     pool = None
     try:
-        # Use a Process Pool to manage the workers
+        # Start the multiprocessing pool
         with multiprocessing.Pool(
             processes=num_workers, 
             initializer=init_worker, 
-            initargs=(producer_config,) # Pass config to the initializer
+            initargs=(producer_config,)
         ) as p:
             pool = p
             
             while True:
+                # Check for stop signal from UI
+                if stop_event and stop_event.is_set():
+                    if progress_callback: progress_callback("Stop signal received. Halting...")
+                    break
+
+                # Read next batch
                 batch = batched_reader.next_batches(1)
                 if not batch:
                     break
                 
                 chunk_id += 1
                 
-                # Polars converts the batch to a list of Python dicts in the main thread.
+                # Convert to dicts for serialization
                 records = batch[0].to_dicts()
                 
-                # Submit the chunk to a worker for parallel processing
-                res = pool.apply_async(process_records, (records,))
+                # Submit to worker
+                # We pass topic and records as a tuple
+                res = pool.apply_async(process_records, ((topic, records),))
                 async_results.append((chunk_id, res))
 
-                # Periodically check and retrieve completed results to free memory
-                # (The records list is held until the result is retrieved)
+                # Monitor results to update progress and free memory
                 active_results = []
                 for cid, r in async_results:
                     if r.ready():
-                        sent = r.get() # Retrieve the count of messages sent
+                        sent = r.get()
                         total_sent += sent
-                        print(f"Chunk {cid:,} ({sent:,} records) done. Total sent: {total_sent:,}")
+                        # Update UI if callback provided
+                        if progress_callback and chunk_id % 5 == 0:
+                            elapsed = time.time() - start_time
+                            rate = int(total_sent / elapsed) if elapsed > 0 else 0
+                            progress_callback(f"Turbo Mode: Sent {total_sent:,} events @ {rate:,} evt/s")
                     else:
                         active_results.append((cid, r))
                 async_results = active_results
 
-            # After reading all batches, wait for all submitted tasks to complete
+            # Final cleanup of remaining tasks
             for cid, r in async_results:
+                if stop_event and stop_event.is_set(): break
                 sent = r.get()
                 total_sent += sent
-                print(f"Chunk {cid:,} ({sent:,} records) done. Total sent: {total_sent:,}")
-
-    except KeyboardInterrupt:
-        print("Stream stopped by user. Terminating workers...")
-        if pool is not None:
-            pool.terminate()
-        return
-    
-    except Exception as e:
-        print(f"An unexpected error occurred: {e}")
-        if pool is not None:
-            pool.terminate()
-        return
             
+    except Exception as e:
+        if progress_callback: progress_callback(f"Error in stream: {e}")
+        if pool: pool.terminate()
+        return
+
     total_elapsed = time.time() - start_time
-    rate = (total_sent / total_elapsed) if total_elapsed > 0 else 0
-
-    print("Stream completed.")
-    print(f"Total records sent: {total_sent:,} | Time taken: {total_elapsed:,.3f} seconds | Stream rate: {rate:,.0f} events/sec")
-
-if __name__ == '__main__':
-    simulate_stream()
+    if progress_callback: 
+        progress_callback(f"Stream Completed! Total: {total_sent:,} in {total_elapsed:.2f}s")
