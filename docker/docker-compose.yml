@@ -63,6 +63,7 @@ services:
   dashboard:
     container_name: dashboard
     build:
+      context: ..
       dockerfile: src/ad_engine/Dockerfile
     ports:
       - "8501:8501"
