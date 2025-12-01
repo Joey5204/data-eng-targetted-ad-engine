@@ -1,0 +1,12 @@
+dataset/
+.venv/
+venv/
+env/
+.gitignore
+.git/
+docker/
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.DS_Store
