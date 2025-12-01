@@ -13,8 +13,6 @@ from kafka import KafkaConsumer
 import simulator
 import subprocess
 
-# RUN THIS BY USING THIS COMMAND: streamlit run src/ad_engine/app.py
-
 # --- Configuration ---
 st.set_page_config(page_title="Targeted Ads Streaming Engine", layout="wide", page_icon="⚡")
 
