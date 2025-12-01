@@ -19,9 +19,16 @@ import subprocess
 st.set_page_config(page_title="Targeted Ads Streaming Engine", layout="wide", page_icon="⚡")
 
 # Constants
-DEFAULT_KAFKA_SERVER = 'localhost:9092'
+DEFAULT_KAFKA_SERVER = os.getenv('KAFKA_BOOTSTRAP_SERVER', 'localhost:9092')
 DEFAULT_TOPIC = 'click_stream'
 SPARK_CONTAINER_NAME = "docker-spark-master-1"
+
+# Database Constants
+DB_HOST = os.getenv('DB_HOST', 'localhost')
+DB_USER = os.getenv('DB_USER', 'adstream')
+DB_PASS = os.getenv('DB_PASS', 'postgresdb')
+DB_NAME = os.getenv('DB_NAME', 'adstreamingdb')
+
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(os.path.dirname(CURRENT_DIR)) 
 DEFAULT_CSV_PATH = os.path.join(PROJECT_ROOT, 'dataset', '2019-Oct.csv')
@@ -391,11 +398,11 @@ docker exec -it -u 0 {SPARK_CONTAINER_NAME} /opt/spark/bin/spark-submit \\
     with st.expander("Database Connection Settings"):
         db_col1, db_col2 = st.columns(2)
         with db_col1:
-            db_host = st.text_input("DB Host", "localhost", key="db_host")
-            db_name = st.text_input("DB Name", "adstreamingdb", key="db_name")
+            db_host = st.text_input("DB Host", DB_HOST, key="db_host")
+            db_name = st.text_input("DB Name", DB_NAME, key="db_name")
         with db_col2:
-            db_user = st.text_input("User", "adstream", key="db_user")
-            db_pass = st.text_input("Password", "postgresdb", type="password", key="db_pass")
+            db_user = st.text_input("User", DB_USER, key="db_user")
+            db_pass = st.text_input("Password", DB_PASS, type="password", key="db_pass")
     
     # Predefined Queries
     query_type = st.selectbox(
