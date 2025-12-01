@@ -1,5 +1,5 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import from_json, col, expr
+from pyspark.sql.functions import from_json, col, expr, sum, count, max, last
 from pyspark.sql.types import StructType, StringType, IntegerType, DoubleType, TimestampType
 
 # i ran the following code for spark to start:
@@ -40,16 +40,33 @@ parsed_stream = raw_stream.selectExpr("CAST(value AS STRING)") \
     .select(from_json(col("value"), schema).alias("data")) \
     .select("data.*")
 
+# keep line 45-54 in case we revert
+
 # Filter for relevant data and rename columns to match our table
-processed_stream = parsed_stream \
-    .filter(col("user_id").isNotNull()) \
-    .select(
-        col("user_id"),
-        col("event_time").alias("latest_event_time"),
-        col("category_code").alias("favorite_category"),
-        col("price").alias("total_spend"),
-        col("category_code").alias("ad_to_serve") # Simple logic: Serve ad for current category
-    )
+# processed_stream = parsed_stream \
+#     .filter(col("user_id").isNotNull()) \
+#     .select(
+#         col("user_id"),
+#         col("event_time").alias("latest_event_time"),
+#         col("category_code").alias("favorite_category"),
+#         col("price").alias("total_spend"),
+#         col("category_code").alias("ad_to_serve") # Simple logic: Serve ad for current category
+#     )
+
+# Cast event_time to Timestamp
+with_timestamp = parsed_stream.withColumn("event_timestamp", col("event_time").cast("timestamp"))
+
+# Stateful Aggregation
+processed_stream = with_timestamp \
+    .withWatermark("event_timestamp", "10 minutes") \
+    .groupBy("user_id") \
+    .agg(
+        max("event_time").alias("latest_event_time"),
+        sum("price").alias("total_spend"),
+        count("category_code").alias("total_clicks"),
+        last("category_code", ignorenulls=True).alias("favorite_category")
+    ) \
+    .withColumn("ad_to_serve", col("favorite_category"))
 
 def write_to_postgres(batch_df, batch_id):
     print(f"Writing batch {batch_id} to Postgres...")
@@ -64,7 +81,13 @@ def write_to_postgres(batch_df, batch_id):
         .save()
 
 # Start the Streaming Job
+# old query
+# query = processed_stream.writeStream \
+#     .foreachBatch(write_to_postgres) \
+#     .start()
+
 query = processed_stream.writeStream \
+    .outputMode("update") \
     .foreachBatch(write_to_postgres) \
     .start()
 
