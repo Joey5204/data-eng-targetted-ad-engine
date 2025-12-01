@@ -60,5 +60,24 @@ services:
       - ../src:/opt/spark/work-dir
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
 
+  dashboard:
+    container_name: dashboard
+    build:
+      dockerfile: src/ad_engine/Dockerfile
+    ports:
+      - "8501:8501"
+    environment:
+      - KAFKA_BOOTSTRAP_SERVER=kafka:29092
+      - DB_HOST=db
+      - DB_USER=adstream
+      - DB_PASS=postgresdb
+      - DB_NAME=adstreamingdb
+    depends_on:
+      - kafka
+      - db
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ../dataset:/app/dataset
+
 volumes:
   db_data:
