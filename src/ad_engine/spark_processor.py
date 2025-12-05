@@ -1,6 +1,8 @@
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import from_json, col, expr, sum, count, max, last
+from pyspark.sql.functions import from_json, col, expr, sum, count, max, last, when, lit
 from pyspark.sql.types import StructType, StringType, IntegerType, DoubleType, TimestampType
+from pyspark.ml.clustering import KMeansModel
+from pyspark.ml.feature import VectorAssembler
 
 # i ran the following code for spark to start:
 # docker exec -it -u 0 docker-spark-master-1 /opt/spark/bin/spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.postgresql:postgresql:42.6.0 /opt/spark/work-dir/ad_engine/spark_processor.py
@@ -25,6 +27,17 @@ spark = SparkSession.builder \
 
 # Reduce logging noise
 spark.sparkContext.setLogLevel("WARN")
+
+# Load Model
+model_path = "/opt/spark/work-dir/ad_engine/kmeans_model"
+print(f"Attempting to load ML Model from {model_path}...")
+
+try:
+    kmeans_model = KMeansModel.load(model_path)
+    print("Model loaded successfully.")
+except Exception as e:
+    print(f"Could not load model. Error: {e}")
+    kmeans_model = None
 
 # Read the stream from Kafka
 print("Reading stream from Kafka...")
@@ -57,6 +70,7 @@ parsed_stream = raw_stream.selectExpr("CAST(value AS STRING)") \
 with_timestamp = parsed_stream.withColumn("event_timestamp", col("event_time").cast("timestamp"))
 
 # Stateful Aggregation
+# Calculate real-time stats per user (Memory: 10 mins)
 processed_stream = with_timestamp \
     .withWatermark("event_timestamp", "10 minutes") \
     .groupBy("user_id") \
@@ -68,9 +82,51 @@ processed_stream = with_timestamp \
     ) \
     .withColumn("ad_to_serve", col("favorite_category"))
 
-def write_to_postgres(batch_df, batch_id):
-    print(f"Writing batch {batch_id} to Postgres...")
-    batch_df.write \
+# --- BATCH FUNCTION WITH ML PREDICTION ---
+def process_batch(batch_df, batch_id):
+    if batch_df.isEmpty():
+        return
+
+    print(f"Processing Batch {batch_id} with {batch_df.count()} records...")
+
+    # Prepare features for model
+    assembler = VectorAssembler(
+        inputCols=["total_clicks", "total_spend"],
+        outputCol="features",
+        handleInvalid="keep"
+    )
+
+    # Apply ML Model
+    if kmeans_model:
+        try:
+            # Transform data to vector
+            vectorized_df = assembler.transform(batch_df)
+
+            # Predict Cluster (0, 1, or 2)
+            predicted_df = kmeans_model.transform(vectorized_df)
+
+            # Targeted Ad decision
+            # Cluster 0, 1, 2 map to different user behaviors (Spenders vs Browsers)
+            final_df = predicted_df.withColumn("ad_to_serve",
+                when(col("prediction") == 2, "Promo: High Value Electronics")
+                .when(col("prediction") == 1, "Promo: Bundle Deals")
+                .otherwise("Promo: Budget / New User")
+            )
+        except Exception as e:
+            print(f"Prediction Error: {e}")
+            final_df = batch_df.withColumn("ad_to_serve", lit("Error in Prediction"))
+    else:
+        # if model missing
+        final_df = batch_df.withColumn("ad_to_serve", lit("Generic Ad (Model Missing)"))
+
+    # Clean up columns for Database
+    # FIXED: Added 'total_clicks' to this list because the database expects it
+    db_df = final_df.select(
+        "user_id", "latest_event_time", "favorite_category", "total_spend", "total_clicks", "ad_to_serve"
+    )
+
+    # Write to Postgres
+    db_df.write \
         .format("jdbc") \
         .option("url", "jdbc:postgresql://db:5432/adstreamingdb") \
         .option("dbtable", "user_profiles") \
@@ -88,7 +144,7 @@ def write_to_postgres(batch_df, batch_id):
 
 query = processed_stream.writeStream \
     .outputMode("update") \
-    .foreachBatch(write_to_postgres) \
+    .foreachBatch(process_batch) \
     .start()
 
 query.awaitTermination()
