@@ -3,6 +3,9 @@ from pyspark.sql.functions import from_json, col, expr, sum, count, max, last, w
 from pyspark.sql.types import StructType, StringType, IntegerType, DoubleType, TimestampType
 from pyspark.ml.clustering import KMeansModel
 from pyspark.ml.feature import VectorAssembler
+import time
+from kafka.admin import KafkaAdminClient, ConfigResource, ConfigResourceType
+from kafka.errors import KafkaError
 
 # i ran the following code for spark to start:
 # docker exec -it -u 0 docker-spark-master-1 /opt/spark/bin/spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.postgresql:postgresql:42.6.0 /opt/spark/work-dir/ad_engine/spark_processor.py
@@ -39,6 +42,38 @@ try:
 except Exception as e:
     print(f"Could not load model. Error: {e}")
     kmeans_model = None
+
+# Wait for Kafka to be available
+def wait_for_kafka(bootstrap_servers, max_retries=30, retry_delay=2):
+    """
+    Wait for Kafka to be available before attempting to connect.
+    
+    Args:
+        bootstrap_servers (str): Kafka bootstrap servers
+        max_retries (int): Maximum number of retry attempts
+        retry_delay (int): Delay between retries in seconds
+    """
+    print(f"Waiting for Kafka at {bootstrap_servers}...")
+    
+    for attempt in range(max_retries):
+        try:
+            admin_client = KafkaAdminClient(bootstrap_servers=bootstrap_servers.split(','))
+            admin_client.close()
+            print("✅ Kafka is available!")
+            return True
+        except KafkaError as e:
+            attempt_num = attempt + 1
+            print(f"⏳ Kafka not ready (attempt {attempt_num}/{max_retries}): {type(e).__name__}")
+            if attempt_num < max_retries:
+                time.sleep(retry_delay)
+            else:
+                print(f"❌ Kafka unavailable after {max_retries} attempts. Proceeding anyway...")
+                return False
+    
+    return False
+
+# Wait for Kafka before proceeding
+wait_for_kafka("kafka:29092", max_retries=30, retry_delay=2)
 
 # Read the stream from Kafka
 print("Reading stream from Kafka...")
@@ -138,14 +173,17 @@ def process_batch(batch_df, batch_id):
         .save()
 
 # Start the Streaming Job
-# old query
-# query = processed_stream.writeStream \
-#     .foreachBatch(write_to_postgres) \
-#     .start()
-
 query = processed_stream.writeStream \
     .outputMode("update") \
     .foreachBatch(process_batch) \
+    .option("checkpointLocation", "/tmp/spark_checkpoint") \
     .start()
 
-query.awaitTermination()
+print("Spark Streaming job started successfully. Listening for events...")
+print("If no events appear, ensure the simulator is running in Tab 1 of the dashboard.")
+
+try:
+    query.awaitTermination()
+except Exception as e:
+    print(f"Streaming query terminated: {e}")
+    query.stop()
