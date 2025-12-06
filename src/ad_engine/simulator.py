@@ -1,8 +1,9 @@
-import time
 import json
-import pandas as pd
-import os
 import logging
+import os
+import time
+
+import pandas as pd
 from kafka import KafkaProducer
 
 # Configure logging
@@ -54,7 +55,7 @@ def simulate_stream(topic, server, csv_path, delay_s, stop_event=None):
                 # Check for stop signal inside the loop for responsiveness
                 if stop_event and stop_event.is_set():
                     break
-
+                
                 # Filter out NaN values
                 clean_event = {k: v for k, v in event.items() if pd.notna(v)}
 

@@ -1,5 +1,5 @@
-from pyspark.sql import SparkSession
 from pyspark.ml.clustering import KMeansModel
+from pyspark.sql import SparkSession
 
 # Initialize Spark
 spark = SparkSession.builder \

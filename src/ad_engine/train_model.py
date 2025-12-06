@@ -1,8 +1,7 @@
-from pyspark.sql import SparkSession
-from pyspark.ml.feature import VectorAssembler
 from pyspark.ml.clustering import KMeans
+from pyspark.ml.feature import VectorAssembler
+from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, count, sum
-import os
 
 # docker exec -it -u 0 docker-spark-master-1 /opt/spark/bin/spark-submit /opt/spark/work-dir/ad_engine/train_model.py
 

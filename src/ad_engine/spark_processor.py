@@ -1,11 +1,12 @@
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import from_json, col, expr, sum, count, max, last, when, lit
-from pyspark.sql.types import StructType, StringType, IntegerType, DoubleType, TimestampType
+import time
+
+from kafka.admin import KafkaAdminClient
+from kafka.errors import KafkaError
 from pyspark.ml.clustering import KMeansModel
 from pyspark.ml.feature import VectorAssembler
-import time
-from kafka.admin import KafkaAdminClient, ConfigResource, ConfigResourceType
-from kafka.errors import KafkaError
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import (col, count, from_json, last, lit, max, sum, when)
+from pyspark.sql.types import (DoubleType, IntegerType, StringType, StructType)
 
 # i ran the following code for spark to start:
 # docker exec -it -u 0 docker-spark-master-1 /opt/spark/bin/spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.postgresql:postgresql:42.6.0 /opt/spark/work-dir/ad_engine/spark_processor.py
