@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y \
 RUN curl -fsSL https://get.docker.com -o get-docker.sh && sh get-docker.sh
 
 # Install Python libraries
-RUN pip install streamlit pandas sqlalchemy psycopg2-binary kafka-python
+RUN pip install streamlit pandas sqlalchemy psycopg2-binary kafka-python numpy
 
 # Copy code into the container
 COPY . /app
