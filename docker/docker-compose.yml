@@ -60,7 +60,7 @@ services:
       - ../src:/opt/spark/work-dir
     command: >
       /bin/bash -c "
-      pip install -q numpy;
+      pip install -q numpy kafka-python;
       /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
       "
 
@@ -96,7 +96,7 @@ services:
       - SPARK_MASTER_URL=spark://spark-master:7077
     command: >
       /bin/bash -c "
-      pip install -q numpy;
+      pip install -q numpy kafka-python;
       echo 'Waiting for Spark Master to be ready...';
       sleep 10;
       /opt/spark/bin/spark-submit 
