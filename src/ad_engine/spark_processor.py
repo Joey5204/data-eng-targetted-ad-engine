@@ -23,6 +23,7 @@ schema = StructType() \
 spark = SparkSession.builder \
     .appName("AdTargetingEngine") \
     .config("spark.jars.packages", "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.postgresql:postgresql:42.6.0") \
+    .config("spark.hadoop.fs.file.impl", "org.apache.hadoop.fs.RawLocalFileSystem") \
     .getOrCreate()
 
 # Reduce logging noise
