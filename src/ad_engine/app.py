@@ -70,6 +70,8 @@ def initialize_session_state():
         st.session_state.dashboard_stop_event = None  # Will be created when needed
     if 'message_queue' not in st.session_state:
         st.session_state.message_queue = None  # Will be created when needed
+    if 'total_events_received' not in st.session_state:
+        st.session_state.total_events_received = 0
 
 # Initialize session state
 initialize_session_state()
@@ -186,7 +188,7 @@ with tab2:
     st.header("Live Consumer Dashboard")
     st.caption("Real-time visualization of Kafka events with auto-refresh")
     
-    st.info("ℹ️ **Note:** The dashboard stores a maximum of 1,000 events to optimize performance. Older events are automatically removed as new ones arrive.")
+    st.info("ℹ️ **Note:** The dashboard stores a maximum of 10,000 events to optimize performance. Older events are automatically removed as new ones arrive, but total event count is tracked separately.")
 
     # Initialize message queue on first use
     if st.session_state.message_queue is None:
@@ -198,10 +200,11 @@ with tab2:
         try:
             msg = st.session_state.message_queue.get_nowait()
             st.session_state.dashboard_messages.append(msg)
+            st.session_state.total_events_received += 1
             messages_added += 1
-            # Keep only last 1000 messages to prevent memory issues
-            if len(st.session_state.dashboard_messages) > 1000:
-                st.session_state.dashboard_messages = st.session_state.dashboard_messages[-1000:]
+            # Keep only last 10,000 messages to prevent memory issues
+            if len(st.session_state.dashboard_messages) > 10000:
+                st.session_state.dashboard_messages = st.session_state.dashboard_messages[-10000:]
         except:
             break
 
@@ -250,12 +253,14 @@ with tab2:
     st.divider()
     
     # Display status
-    status_col1, status_col2, status_col3 = st.columns(3)
+    status_col1, status_col2, status_col3, status_col4 = st.columns(4)
     with status_col1:
         st.metric("Feed Status", "🟢 Live" if st.session_state.dashboard_running else "🔴 Paused")
     with status_col2:
-        st.metric("Messages Collected", len(st.session_state.dashboard_messages))
+        st.metric("Total Events Received", st.session_state.total_events_received)
     with status_col3:
+        st.metric("Events in Memory", len(st.session_state.dashboard_messages))
+    with status_col4:
         if messages_added > 0:
             st.metric("New Messages", f"+{messages_added}", delta=messages_added)
         else:
@@ -268,7 +273,7 @@ with tab2:
         # Summary Metrics
         st.subheader("📊 Summary Statistics")
         m1, m2, m3, m4, m5, m6 = st.columns(6)
-        m1.metric("Total Events", len(df))
+        m1.metric("Total Events (Memory)", len(df))
         m2.metric("Unique Users", df['user_id'].nunique() if 'user_id' in df.columns else 0)
         
         # Calculate average prices for purchased vs non-purchased
