@@ -1,17 +1,17 @@
 import json
 import os
+import subprocess
 import threading
 import time
 from datetime import datetime
 from queue import Queue
 
 import pandas as pd
-import streamlit as st
 from kafka import KafkaConsumer
 
 # Import the necessary modules we made
 import simulator
-import subprocess
+import streamlit as st
 
 # --- Configuration ---
 st.set_page_config(page_title="Targeted Ads Streaming Engine", layout="wide", page_icon="⚡")
@@ -20,6 +20,7 @@ st.set_page_config(page_title="Targeted Ads Streaming Engine", layout="wide", pa
 DEFAULT_KAFKA_SERVER = os.getenv('KAFKA_BOOTSTRAP_SERVER', 'localhost:9092')
 DEFAULT_TOPIC = 'click_stream'
 SPARK_CONTAINER_NAME = "docker-spark-master-1"
+SPARK_SUBMITTER_CONTAINER = "docker-spark-job-submitter-1"
 
 # Database Constants
 DB_HOST = os.getenv('DB_HOST', 'localhost')
@@ -46,6 +47,23 @@ def check_spark_container_available():
         )
         return res.returncode == 0 and res.stdout.strip() == "true"
     except Exception:
+        return False
+
+def truncate_user_profiles_table():
+    """Truncate the user_profiles table in PostgreSQL."""
+    try:
+        from sqlalchemy import create_engine, text
+        engine = create_engine(f'postgresql+psycopg2://{DB_USER}:{DB_PASS}@{DB_HOST}/{DB_NAME}')
+        
+        with engine.connect() as conn:
+            conn.execute(text("TRUNCATE TABLE user_profiles;"))
+            conn.commit()
+        
+        engine.dispose()
+        print("[DB] user_profiles table truncated successfully")
+        return True
+    except Exception as e:
+        print(f"[DB] Error truncating table: {e}")
         return False
 
 # --- System Health Check ---
@@ -75,6 +93,11 @@ def initialize_session_state():
 
 # Initialize session state
 initialize_session_state()
+
+# Set default values for configuration
+kafka_server = DEFAULT_KAFKA_SERVER
+kafka_topic = DEFAULT_TOPIC
+csv_path = DEFAULT_CSV_PATH
 
 # --- Thread Management ---
 def run_standard_simulation(server, topic, csv_path, speed, stop_event):
@@ -129,33 +152,47 @@ def run_dashboard_consumer(server, topic, stop_event, message_queue):
 st.title("⚡ Real-Time Ad Streaming Engine")
 st.markdown("Control your streaming pipeline and visualize Kafka events in real-time.")
 
-# Sidebar
-st.sidebar.header("🔌 Connection Settings")
-kafka_server = st.sidebar.text_input("Kafka Server", value=DEFAULT_KAFKA_SERVER)
-kafka_topic = st.sidebar.text_input("Kafka Topic", value=DEFAULT_TOPIC)
-csv_path = st.sidebar.text_input("CSV Path", value=DEFAULT_CSV_PATH)
-
 # Tabs
-tab1, tab2, tab3 = st.tabs(["🎛️ Control Room", "📊 Live Dashboard", "💾 Database & Spark"])
+tab1, tab2, tab3, tab4 = st.tabs(["🎛️ Control Room", "📊 Live Dashboard", "💾 User Profile Query", "⚙️ Developer Options"], width="stretch")
 
 # --- TAB 1: CONTROLLER ---
 with tab1:
+        
     st.header("Stream Control")
     
-    col1, col2 = st.columns(2)
+    # Update configuration from developer options if set
+    kafka_server = st.session_state.get('dev_kafka_server', DEFAULT_KAFKA_SERVER)
+    kafka_topic = st.session_state.get('dev_kafka_topic', DEFAULT_TOPIC)
+    csv_path = st.session_state.get('dev_csv_path', DEFAULT_CSV_PATH)
     
-    with col1:
-        st.info(f"Target Topic: `{kafka_topic}`")
-        
-        # Speed Control
-        speed = st.slider("Delay (seconds)", 0.0, 1.0, 0.05)
+    st.info(f"Target Topic: `{kafka_topic}`")
+    
+    # Speed Control
+    speed = st.slider("Delay (seconds)", 0.01, 1.0, 0.01, key="simulation_speed")
 
-        # Start/Stop Logic
-        if st.button("Start Streaming"):
-            if not st.session_state.simulation_running:
+    # Start/Stop Logic with Status on same row
+    control_col1, control_col2, control_col3 = st.columns([1, 1, 1])
+    
+    with control_col1:
+        if not st.session_state.simulation_running:
+            if st.button("Start Streaming"):
                 st.session_state.simulation_running = True
                 
-                # Create stop event only when starting
+                # Truncate user_profiles table before starting
+                st.info("Truncating user_profiles table...")
+                truncate_user_profiles_table()
+                
+                # Clear dashboard state for fresh start
+                st.session_state.dashboard_messages = []
+                st.session_state.total_events_received = 0
+                if st.session_state.message_queue is not None:
+                    while not st.session_state.message_queue.empty():
+                        try:
+                            st.session_state.message_queue.get_nowait()
+                        except:
+                            break
+                
+                # Create events
                 if st.session_state.stop_event is None:
                     st.session_state.stop_event = threading.Event()
                 st.session_state.stop_event.clear()
@@ -169,19 +206,24 @@ with tab1:
                 st.toast("Simulation Started!")
                 
                 st.rerun()
-
-        if st.button("Stop Streaming"):
-            if st.session_state.simulation_running:
-                if st.session_state.stop_event is not None:
-                    st.session_state.stop_event.set()
+        else:
+            if st.button("Stop Streaming"):
                 st.session_state.simulation_running = False
+                
+                # Signal threads to stop
+                if st.session_state.stop_event:
+                    st.session_state.stop_event.set()
+                
                 st.warning("Stopping signal sent...")
                 st.rerun()
 
-    with col2:
-        st.metric("Engine Status", "Running 🟢" if st.session_state.simulation_running else "Stopped 🔴")
+    with control_col2:
+        status_text = "Running 🟢" if st.session_state.simulation_running else "Stopped 🔴"
+        st.metric("Engine Status", status_text)
+
+    with control_col3:
         if st.session_state.simulation_running:
-            st.write("Check terminal for logs.")
+            st.info("Check terminal for logs")
 
 # --- TAB 2: DASHBOARD ---
 with tab2:
@@ -194,50 +236,42 @@ with tab2:
     if st.session_state.message_queue is None:
         st.session_state.message_queue = Queue()
 
-    # Process messages from the queue
-    messages_added = 0
-    while not st.session_state.message_queue.empty():
-        try:
-            msg = st.session_state.message_queue.get_nowait()
-            st.session_state.dashboard_messages.append(msg)
-            st.session_state.total_events_received += 1
-            messages_added += 1
-            # Keep only last 10,000 messages to prevent memory issues
-            if len(st.session_state.dashboard_messages) > 10000:
-                st.session_state.dashboard_messages = st.session_state.dashboard_messages[-10000:]
-        except:
-            break
-
-    # Control buttons
-    ctrl_col1, ctrl_col2, ctrl_col3 = st.columns([1, 1, 2])
+    # Live Feed Controls
+    feed_col1, feed_col2, feed_col3 = st.columns([1, 1, 1])
     
-    with ctrl_col1:
-        if st.button("▶️ Start Live Feed" if not st.session_state.dashboard_running else "⏸️ Pause Live Feed"):
-            if not st.session_state.dashboard_running:
-                st.session_state.dashboard_running = True
-                
-                # Create stop event only when starting
+    with feed_col1:
+        if not st.session_state.dashboard_running:
+            if st.button("▶️ Start Live Feed"):
+                if st.session_state.message_queue is None:
+                    st.session_state.message_queue = Queue()
                 if st.session_state.dashboard_stop_event is None:
                     st.session_state.dashboard_stop_event = threading.Event()
                 st.session_state.dashboard_stop_event.clear()
                 
-                # Start consumer thread
                 consumer_thread = threading.Thread(
                     target=run_dashboard_consumer,
-                    args=(kafka_server, kafka_topic, st.session_state.dashboard_stop_event, st.session_state.message_queue),
+                    args=(DEFAULT_KAFKA_SERVER, DEFAULT_TOPIC, st.session_state.dashboard_stop_event, st.session_state.message_queue),
                     daemon=True
                 )
                 consumer_thread.start()
+                st.session_state.dashboard_running = True
+                st.toast("Live Feed Started!")
                 st.rerun()
-            else:
-                if st.session_state.dashboard_stop_event is not None:
+        else:
+            if st.button("⏹️ Stop Live Feed"):
+                if st.session_state.dashboard_stop_event:
                     st.session_state.dashboard_stop_event.set()
                 st.session_state.dashboard_running = False
+                st.warning("Live Feed Stopped")
                 st.rerun()
     
-    with ctrl_col2:
+    with feed_col2:
+        st.markdown("")
+    
+    with feed_col3:
         if st.button("🗑️ Clear Data"):
             st.session_state.dashboard_messages = []
+            st.session_state.total_events_received = 0
             # Clear the queue too
             if st.session_state.message_queue is not None:
                 while not st.session_state.message_queue.empty():
@@ -246,10 +280,22 @@ with tab2:
                     except:
                         break
             st.rerun()
-    
-    with ctrl_col3:
-        auto_refresh = st.toggle("Auto-refresh (1s)", value=st.session_state.dashboard_running)
-    
+
+    # Process messages from the queue (moved outside fragment to reduce interference)
+    messages_added = 0
+    if st.session_state.dashboard_running:
+        while not st.session_state.message_queue.empty():
+            try:
+                msg = st.session_state.message_queue.get_nowait()
+                st.session_state.dashboard_messages.append(msg)
+                st.session_state.total_events_received += 1
+                messages_added += 1
+                # Keep only last 10,000 messages to prevent memory issues
+                if len(st.session_state.dashboard_messages) > 10000:
+                    st.session_state.dashboard_messages = st.session_state.dashboard_messages[-10000:]
+            except:
+                break
+
     st.divider()
     
     # Display status
@@ -269,7 +315,7 @@ with tab2:
     # Display data if available
     if len(st.session_state.dashboard_messages) > 0:
         df = pd.DataFrame(st.session_state.dashboard_messages)
-        
+
         # Summary Metrics
         st.subheader("📊 Summary Statistics")
         m1, m2, m3, m4, m5, m6 = st.columns(6)
@@ -297,39 +343,46 @@ with tab2:
         
         st.divider()
         
-        # Charts
-        chart_col1, chart_col2 = st.columns(2)
+        # Auto-refresh only the charts section
+        @st.fragment(run_every=1)
+        def render_charts():
+            df = pd.DataFrame(st.session_state.dashboard_messages)
+            
+            # Charts
+            chart_col1, chart_col2 = st.columns(2)
+            
+            with chart_col1:
+                st.subheader("Event Types Distribution")
+                if 'event_type' in df.columns:
+                    event_counts = df['event_type'].value_counts()
+                    st.bar_chart(event_counts, horizontal=True)
+            
+            with chart_col2:
+                st.subheader("Top 10 Brands")
+                if 'brand' in df.columns:
+                    brand_counts = df['brand'].value_counts().head(10)
+                    st.bar_chart(brand_counts, horizontal=True)
+            
+            # Additional charts
+            chart_col3, chart_col4 = st.columns(2)
+            
+            with chart_col3:
+                st.subheader("Category Breakdown")
+                if 'category_code' in df.columns:
+                    # Get top level categories
+                    df_copy = df.copy()
+                    df_copy['main_category'] = df_copy['category_code'].fillna('unknown').apply(
+                        lambda x: str(x).split('.')[0] if '.' in str(x) else str(x)
+                    )
+                    category_counts = df_copy['main_category'].value_counts().head(8)
+                    st.bar_chart(category_counts, horizontal=True)
+            
+            with chart_col4:
+                st.subheader("Price Distribution")
+                if 'price' in df.columns:
+                    st.bar_chart(df['price'].value_counts().head(20), horizontal=True)
         
-        with chart_col1:
-            st.subheader("Event Types Distribution")
-            if 'event_type' in df.columns:
-                event_counts = df['event_type'].value_counts()
-                st.bar_chart(event_counts)
-        
-        with chart_col2:
-            st.subheader("Top 10 Brands")
-            if 'brand' in df.columns:
-                brand_counts = df['brand'].value_counts().head(10)
-                st.bar_chart(brand_counts)
-        
-        # Additional charts
-        chart_col3, chart_col4 = st.columns(2)
-        
-        with chart_col3:
-            st.subheader("Category Breakdown")
-            if 'category_code' in df.columns:
-                # Get top level categories
-                df_copy = df.copy()
-                df_copy['main_category'] = df_copy['category_code'].fillna('unknown').apply(
-                    lambda x: str(x).split('.')[0] if '.' in str(x) else str(x)
-                )
-                category_counts = df_copy['main_category'].value_counts().head(8)
-                st.bar_chart(category_counts)
-        
-        with chart_col4:
-            st.subheader("Price Distribution")
-            if 'price' in df.columns:
-                st.bar_chart(df['price'].value_counts().head(20))
+        render_charts()
         
         st.divider()
         
@@ -349,63 +402,21 @@ with tab2:
         
     else:
         st.info("""
-        👆 Click **"Start Live Feed"** to begin collecting events in real-time.
+        👆 Go to **"Control Room"** and click **"Start Streaming"** to begin collecting events in real-time.
         
-        The dashboard will automatically update every second while running.
-        Make sure the simulator is running in Tab 1!
+        The live feed will automatically activate when you start the stream and display events here.
         """)
-    
-    # Auto-refresh logic
-    if auto_refresh and st.session_state.dashboard_running:
-        time.sleep(1)
-        st.rerun()
 
-# --- TAB 3: SPARK ---
+# --- TAB 3: POSTGRESQL QUERY ---
 with tab3:
-    st.header("Spark & Postgres Pipeline")
-    st.markdown("""
-    This tab provides information about the Spark Structured Streaming processor and PostgreSQL integration.
-    The processor consumes from Kafka, transforms the data, and writes to PostgreSQL.
-    """)
-    
-    # Architecture Overview
-    st.subheader("📐 Architecture Overview")
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        st.info("**1. Kafka Topic**\n\n`click_stream`\n\nRaw clickstream events")
-    with col2:
-        st.success("**2. Spark Processor**\n\n`spark_processor.py`\n\nStream processing & aggregation")
-    with col3:
-        st.warning("**3. PostgreSQL**\n\n`user_profiles` table\n\nProcessed user profiles")
-    
-    st.divider()
-    
-    # Spark Execution Instructions
-    st.subheader("🔥 Spark Job Execution")
-    
-    st.success(f"✅ Spark Container `{SPARK_CONTAINER_NAME}` is active and ready.")
-
-    st.markdown("To start the streaming processor, run this command in your terminal:")
-    st.code(f"""
-docker exec -it -u 0 {SPARK_CONTAINER_NAME} /opt/spark/bin/spark-submit \\
-  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.postgresql:postgresql:42.6.0 \\
-  /opt/spark/work-dir/ad_engine/spark_processor.py
-""", language="bash")
-
-    st.divider()
-    
-    # PostgreSQL Query Interface
-    st.subheader("🗄️ PostgreSQL Query Interface")
+    st.header("🗄️ PostgreSQL Query Interface")
     st.caption("Query the processed user profiles directly from the database")
     
-    with st.expander("Database Connection Settings"):
-        db_col1, db_col2 = st.columns(2)
-        with db_col1:
-            db_host = st.text_input("DB Host", DB_HOST, key="db_host")
-            db_name = st.text_input("DB Name", DB_NAME, key="db_name")
-        with db_col2:
-            db_user = st.text_input("User", DB_USER, key="db_user")
-            db_pass = st.text_input("Password", DB_PASS, type="password", key="db_pass")
+    # Get DB credentials from session state (set in Tab 4)
+    db_host = st.session_state.get('dev_db_host', DB_HOST)
+    db_name = st.session_state.get('dev_db_name', DB_NAME)
+    db_user = st.session_state.get('dev_db_user', DB_USER)
+    db_pass = st.session_state.get('dev_db_pass', DB_PASS)
     
     # Predefined Queries
     query_type = st.selectbox(
@@ -471,47 +482,26 @@ docker exec -it -u 0 {SPARK_CONTAINER_NAME} /opt/spark/bin/spark-submit \\
             st.error("❌ Database connection failed")
             with st.expander("Error Details"):
                 st.code(str(e))
-            st.info("""
-            **Troubleshooting:**
-            - Ensure PostgreSQL container is running: `docker-compose ps`
-            - Check if database and table exist
-            - Verify credentials match docker-compose.yml
-            - Make sure Spark processor has created the table
-            """)
+
+# --- TAB 4: DEVELOPER OPTIONS ---
+with tab4:
+    st.warning("⚠️ **Developer Options** - Advanced settings for configuration and system management. Use with caution!")
     
     st.divider()
     
-    # Troubleshooting Guide
-    with st.expander("🔧 Troubleshooting Guide"):
-        st.markdown("""
-        ### Common Issues & Solutions
-        
-        **1. Spark job not starting**
-        - Verify Spark master is running: `docker-compose ps`
-        - Check Spark logs: `docker logs spark-master`
-        - Ensure all required JARs are available
-        
-        **2. No data in PostgreSQL**
-        - Confirm simulator is running and producing data
-        - Check Kafka topic has messages: Use Tab 2 Dashboard
-        - Verify Spark job is running without errors
-        - Check database credentials in spark_processor.py
-        
-        **3. Connection timeouts**
-        - Verify network connectivity between containers
-        - Check docker-compose network settings
-        - Ensure ports are not blocked by firewall
-        
-        **4. Table not found errors**
-        - Spark processor creates tables on first run
-        - Manually create table if needed:
-        ```sql
-        CREATE TABLE user_profiles (
-            user_id BIGINT PRIMARY KEY,
-            latest_event_time TIMESTAMP,
-            favorite_category VARCHAR(255),
-            total_spend DECIMAL(10,2),
-            brand VARCHAR(100)
-        );
-        ```
-        """)
+    st.header("🔌 Connection Settings")
+    
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        st.subheader("Kafka Configuration")
+        kafka_server = st.text_input("Kafka Server", value=DEFAULT_KAFKA_SERVER, key="dev_kafka_server")
+        kafka_topic = st.text_input("Kafka Topic", value=DEFAULT_TOPIC, key="dev_kafka_topic")
+        csv_path = st.text_input("CSV Path", value=DEFAULT_CSV_PATH, key="dev_csv_path")
+    
+    with col2:
+        st.subheader("PostgreSQL Configuration")
+        db_host = st.text_input("DB Host", DB_HOST, key="dev_db_host")
+        db_name = st.text_input("DB Name", DB_NAME, key="dev_db_name")
+        db_user = st.text_input("DB User", DB_USER, key="dev_db_user")
+        db_pass = st.text_input("DB Password", DB_PASS, type="password", key="dev_db_pass")
