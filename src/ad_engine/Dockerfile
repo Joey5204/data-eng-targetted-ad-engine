@@ -21,4 +21,4 @@ COPY . /app
 EXPOSE 8501
 
 # Command to run the app
-CMD ["streamlit", "run", "src/ad_engine/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+CMD ["streamlit", "run", "src/ad_engine/App.py", "--server.port=8501", "--server.address=0.0.0.0"]
