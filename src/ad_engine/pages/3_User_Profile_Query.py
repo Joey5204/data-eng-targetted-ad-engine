@@ -19,6 +19,33 @@ db_name = st.session_state.get('dev_db_name', shared.DB_NAME)
 db_user = st.session_state.get('dev_db_user', shared.DB_USER)
 db_pass = st.session_state.get('dev_db_pass', shared.DB_PASS)
 
+# Single User Search
+search_user_id = st.text_input("Search User Profile:", placeholder="Enter user ID here to search")
+search_btn = st.button("Search")
+
+if search_btn and search_user_id:
+    try:
+        from sqlalchemy import create_engine, text
+        engine = create_engine(f'postgresql+psycopg2://{db_user}:{db_pass}@{db_host}/{db_name}')
+        
+        with st.spinner(f"Searching for {search_user_id}..."):
+            # Use parameterized query for security
+            query = text("SELECT * FROM user_profiles WHERE user_id = :uid")
+            db_df = pd.read_sql_query(sql=query, con=engine, params={"uid": search_user_id})
+            
+        if len(db_df) > 0:
+            st.success("User found!")
+            st.dataframe(db_df)
+        else:
+            st.warning(f"User ID '{search_user_id}' not found.")
+            
+        engine.dispose()
+    except Exception as e:
+        st.error("❌ Search failed")
+        st.code(str(e))
+
+st.divider()
+
 # Predefined Queries
 query_type = st.selectbox(
     "Select Query:",
