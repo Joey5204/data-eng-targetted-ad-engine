@@ -25,7 +25,7 @@ if st.session_state.message_queue is None:
     st.session_state.message_queue = Queue()
 
 # Live Feed Controls
-feed_col1, feed_col2, feed_col3 = st.columns([1, 1, 1])
+feed_col1, feed_col2 = st.columns(2)
 
 with feed_col1:
     if not st.session_state.dashboard_running:
@@ -54,9 +54,6 @@ with feed_col1:
             st.rerun()
 
 with feed_col2:
-    st.markdown("")
-
-with feed_col3:
     if st.button("🗑️ Clear Data"):
         st.session_state.dashboard_messages = []
         st.session_state.total_events_received = 0

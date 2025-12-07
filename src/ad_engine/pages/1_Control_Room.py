@@ -10,19 +10,18 @@ import shared
 st.set_page_config(page_title="Control Room", layout="wide", page_icon="🎛️")
 
 st.header("Stream Control")
+st.caption("Simulate real-time event streaming with adjustable delay")
 
 # Update configuration from developer options if set
 kafka_server = st.session_state.get('dev_kafka_server', shared.DEFAULT_KAFKA_SERVER)
 kafka_topic = st.session_state.get('dev_kafka_topic', shared.DEFAULT_TOPIC)
 csv_path = st.session_state.get('dev_csv_path', shared.DEFAULT_CSV_PATH)
 
-st.info(f"Target Topic: `{kafka_topic}`")
-
 # Speed Control
-speed = st.slider("Delay (seconds)", 0.01, 1.0, 0.01, key="simulation_speed")
+speed = st.slider("Delay (seconds)", 0.01, 1.00, 0.05, key="simulation_speed")
 
 # Start/Stop Logic with Status on same row
-control_col1, control_col2, control_col3 = st.columns([1, 1, 1])
+control_col1, control_col2 = st.columns(2)
 
 with control_col1:
     if not st.session_state.simulation_running:
@@ -69,9 +68,5 @@ with control_col1:
             st.rerun()
 
 with control_col2:
-    status_text = "Running 🟢" if st.session_state.simulation_running else "Stopped 🔴"
+    status_text = "🟢 Running" if st.session_state.simulation_running else "🔴 Stopped"
     st.metric("Engine Status", status_text)
-
-with control_col3:
-    if st.session_state.simulation_running:
-        st.info("Check terminal for logs")

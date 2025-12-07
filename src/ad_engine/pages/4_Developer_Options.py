@@ -8,11 +8,11 @@ import shared
 
 st.set_page_config(page_title="Developer Options", layout="wide", page_icon="⚙️")
 
+st.header("🔌 Connection Settings")
+
 st.warning("⚠️ **Developer Options** - Advanced settings for configuration and system management. Use with caution!")
 
 st.divider()
-
-st.header("🔌 Connection Settings")
 
 col1, col2 = st.columns(2)
 
