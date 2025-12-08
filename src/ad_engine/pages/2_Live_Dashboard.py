@@ -15,10 +15,10 @@ st.set_page_config(page_title="Live Dashboard", layout="wide", page_icon="📊")
 # Initialize session state to ensure keys exist
 shared.initialize_session_state()
 
-st.header("Live Consumer Dashboard")
-st.caption("Real-time visualization of Kafka events with auto-refresh")
+st.header("Live User Event Dashboard")
+st.caption("Real-time visualization of user events with auto-refresh")
 
-st.info("ℹ️ **Note:** The dashboard stores a maximum of 10,000 events to optimize performance. Older events are automatically removed as new ones arrive, but total event count is tracked separately.")
+st.info("ℹ️ **Note:** The dashboard stores a maximum of 10,000 events to optimize for performance. Older events are automatically removed as new ones arrive.")
 
 # Initialize message queue on first use
 if st.session_state.message_queue is None:
@@ -198,9 +198,9 @@ def render_dashboard_content():
                 range_counts = price_df['range'].value_counts().reindex(labels, fill_value=0).reset_index()
                 range_counts.columns = ['price_range', 'count']
                 
-                c = alt.Chart(range_counts).mark_bar().encode(
-                    x=alt.X('count', title='Count'),
-                    y=alt.Y('price_range', sort=labels, title='Price Range'),
+                c = alt.Chart(range_counts).mark_arc(innerRadius=50).encode(
+                    theta=alt.Theta(field="count", type="quantitative"),
+                    color=alt.Color(field="price_range", type="nominal", sort=labels, title="Price Range"),
                     tooltip=['price_range', 'count']
                 ).properties(height=300)
                 st.altair_chart(c, use_container_width=True)
