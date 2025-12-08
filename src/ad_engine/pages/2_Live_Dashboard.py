@@ -170,13 +170,27 @@ def render_dashboard_content():
                 df_copy['main_category'] = df_copy['category_code'].fillna('unknown').apply(
                     lambda x: str(x).split('.')[0] if '.' in str(x) else str(x)
                 )
-                chart_data = df_copy['main_category'].value_counts().head(8).reset_index()
+                
+                # Top 9 + Others logic
+                counts = df_copy['main_category'].value_counts()
+                top_9 = counts.head(9)
+                other_count = counts.iloc[9:].sum()
+                
+                chart_data = top_9.reset_index()
                 chart_data.columns = ['category', 'count']
                 
-                c = alt.Chart(chart_data).mark_bar().encode(
-                    x=alt.X('count', title='Count'),
-                    y=alt.Y('category', sort='-x', title='Category'),
-                    tooltip=['category', 'count']
+                if other_count > 0:
+                    new_row = pd.DataFrame({'category': ['Other'], 'count': [other_count]})
+                    chart_data = pd.concat([chart_data, new_row], ignore_index=True)
+                
+                # Calculate percentage
+                total_cat = chart_data['count'].sum()
+                chart_data['percentage'] = chart_data['count'] / total_cat if total_cat > 0 else 0
+                
+                c = alt.Chart(chart_data).mark_arc(innerRadius=50).encode(
+                    theta=alt.Theta(field="count", type="quantitative"),
+                    color=alt.Color(field="category", type="nominal", sort='descending', title="Category"),
+                    tooltip=['category', 'count', alt.Tooltip('percentage', format='.1%')]
                 ).properties(height=300)
                 st.altair_chart(c, use_container_width=True)
         
@@ -198,10 +212,14 @@ def render_dashboard_content():
                 range_counts = price_df['range'].value_counts().reindex(labels, fill_value=0).reset_index()
                 range_counts.columns = ['price_range', 'count']
                 
+                # Calculate percentage
+                total_price = range_counts['count'].sum()
+                range_counts['percentage'] = range_counts['count'] / total_price if total_price > 0 else 0
+                
                 c = alt.Chart(range_counts).mark_arc(innerRadius=50).encode(
                     theta=alt.Theta(field="count", type="quantitative"),
                     color=alt.Color(field="price_range", type="nominal", sort=labels, title="Price Range"),
-                    tooltip=['price_range', 'count']
+                    tooltip=['price_range', 'count', alt.Tooltip('percentage', format='.1%')]
                 ).properties(height=300)
                 st.altair_chart(c, use_container_width=True)
         

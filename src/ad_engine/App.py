@@ -14,9 +14,9 @@ if not shared.check_spark_container_available():
 shared.initialize_session_state()
 
 # --- Landing Page Content ---
-st.title("⚡ Real-Time Ad Streaming Engine")
+st.title("⚡ Real-Time Ad Targeting Engine")
 st.markdown("""
-Welcome to the Ad Streaming Engine Dashboard.
+Welcome to the Real-Time Ad Targeting Engine application!
 
 Use the sidebar to navigate between different modules:
 
