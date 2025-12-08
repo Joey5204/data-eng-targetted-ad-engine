@@ -81,11 +81,17 @@ The system moves from static rules to dynamic, behavior-based targeting using a 
 * **Segmentation Logic:**
     * **Cluster 0:** Low Spend $\rightarrow$ Targeted with "Budget / New User Promo"
     * **Cluster 1:** Mid Spend $\rightarrow$ Targeted with "Bundle Deals Promo"
-    * **Cluster 2:** High Spend $\rightarrow$ Targeted with "Premium Electronics Promo"
+    * **Cluster 2:** High Spend $\rightarrow$ Targeted with "High Value Electronics Promo"
 
 ## Results
 
-(add results here)
+Our pipeline successfully demonstrated end-to-end real-time processing. The screenshot below captures the engine in action, showing users correctly being targeted with ads based on their real-time activity.
+
+![Ad Targeting Results](markdown screenshot/Results.png)
+
+1.  **Latency:** The system achieves sub-second latency from "Click" (Simulator) to "Updated Profile" (Database).
+2.  **Accuracy:** The K-Means model correctly identified high-value users (e.g., users with >$15,000 spend) and assigned them the "Premium Electronics" strategy automatically.
+3.  **State Management:** Spark successfully maintained user state across multiple events, accumulating spend rather than treating each event in isolation.
 
 ## Challenges
 
